@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 )
 
@@ -130,11 +134,10 @@ func checkCSVDefinition(t *testing.T, want webhookEntry, operand string, timeout
 	}
 }
 
-// waoClusterRules returns the verbs of the WAO ServiceAccount for each "group/resource" in the bundle CSV.
-func waoClusterRules(t *testing.T) map[string][]string {
+func waoClusterPolicyRules(t *testing.T) []rbacv1.PolicyRule {
 	t.Helper()
 	csv := readResourceYAML(t, "bundle/manifests/"+waoCSVFile)
-	out := map[string][]string{}
+	var out []rbacv1.PolicyRule
 	permissions, _, _ := unstructured.NestedSlice(csv, "spec", "install", "spec", "clusterPermissions")
 	for _, raw := range permissions {
 		p := raw.(map[string]any)
@@ -143,15 +146,11 @@ func waoClusterRules(t *testing.T) map[string][]string {
 		}
 		rules, _, _ := unstructured.NestedSlice(p, "rules")
 		for _, rawRule := range rules {
-			rule := rawRule.(map[string]any)
-			groups, _, _ := unstructured.NestedStringSlice(rule, "apiGroups")
-			resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
-			verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
-			for _, g := range groups {
-				for _, r := range resources {
-					out[g+"/"+r] = append(out[g+"/"+r], verbs...)
-				}
+			var rule rbacv1.PolicyRule
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(rawRule.(map[string]any), &rule); err != nil {
+				t.Fatal(err)
 			}
+			out = append(out, rule)
 		}
 	}
 	if len(out) == 0 {
@@ -160,10 +159,23 @@ func waoClusterRules(t *testing.T) map[string][]string {
 	return out
 }
 
-// NHC admission lists remediation templates. Standalone NHC gets that permission from the
-// ClusterRoles with the aggregation label. WAO has a static list instead (decision D2 of the
-// NHC webhook plan). This test fails when the bundle gets a remediator that the list does not have.
-func TestWAOServiceAccountListsEachBundledTemplateKind(t *testing.T) {
+// waoClusterRules returns the verbs of the WAO ServiceAccount for each "group/resource" in the bundle CSV.
+func waoClusterRules(t *testing.T) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, rule := range waoClusterPolicyRules(t) {
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				key := group + "/" + resource
+				out[key] = append(out[key], rule.Verbs...)
+			}
+		}
+	}
+	return out
+}
+
+// The CSV also grants list on bundled templates before Kubernetes aggregates provider rules.
+func TestWAOStaticRulesListEachBundledTemplateKind(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "bundle", "manifests", "*clusterrole.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +206,6 @@ func TestWAOServiceAccountListsEachBundledTemplateKind(t *testing.T) {
 						continue
 					}
 					templates++
-					// Admission needs list only. It must not get a write verb on a template.
 					if verbs := wao[g+"/"+r]; !slices.Equal(verbs, []string{"list"}) {
 						t.Errorf("WAO ServiceAccount verbs for %s/%s = %v, want [list] (%s)", g, r, verbs, filepath.Base(file))
 					}
@@ -204,6 +215,66 @@ func TestWAOServiceAccountListsEachBundledTemplateKind(t *testing.T) {
 	}
 	if templates != 4 {
 		t.Errorf("the bundle has %d remediation template kinds in labelled ClusterRoles, want 4", templates)
+	}
+}
+
+const providerRoleName = "workload-availability-operator-remediation-providers"
+
+func TestWAOBundleAggregatesNHCProviderRoles(t *testing.T) {
+	const path = "bundle/manifests/" + providerRoleName + "_rbac.authorization.k8s.io_v1_"
+	var role rbacv1.ClusterRole
+	if err := yaml.UnmarshalStrict([]byte(readRepoFile(t, path+"clusterrole.yaml")), &role); err != nil {
+		t.Fatal(err)
+	}
+	want := &rbacv1.AggregationRule{ClusterRoleSelectors: []metav1.LabelSelector{
+		{MatchLabels: map[string]string{aggregationLabel: "true"}},
+	}}
+	if role.Kind != "ClusterRole" || role.Name != providerRoleName || !reflect.DeepEqual(role.AggregationRule, want) {
+		t.Fatalf("invalid provider role %q with aggregation rule %+v", role.Name, role.AggregationRule)
+	}
+	if role.Labels[aggregationLabel] == "true" || len(role.Rules) != 0 {
+		t.Error("the provider role must select other roles and start with no rules")
+	}
+
+	var binding rbacv1.ClusterRoleBinding
+	if err := yaml.UnmarshalStrict([]byte(readRepoFile(t, path+"clusterrolebinding.yaml")), &binding); err != nil {
+		t.Fatal(err)
+	}
+	ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name}
+	if binding.Kind != "ClusterRoleBinding" || binding.Name != providerRoleName || binding.RoleRef != ref {
+		t.Errorf("invalid provider binding %q with roleRef %+v", binding.Name, binding.RoleRef)
+	}
+	if binding.Labels["app.kubernetes.io/name"] != "workload-availability-operator" {
+		t.Error("the provider binding lacks the ownership label that the WAO controller requires")
+	}
+	if len(binding.Subjects) != 0 {
+		t.Errorf("bundle hard-codes binding subjects %+v before the install namespace is known", binding.Subjects)
+	}
+}
+
+func TestWAOBundleLimitsProviderBindingPermissions(t *testing.T) {
+	rules := waoClusterPolicyRules(t)
+	for resource, want := range map[string][]string{
+		"clusterroles":        {"bind"},
+		"clusterrolebindings": {"get", "list", "patch", "watch"},
+	} {
+		var verbs []string
+		for _, rule := range rules {
+			if !slices.Contains(rule.APIGroups, rbacv1.GroupName) && !slices.Contains(rule.APIGroups, "*") {
+				continue
+			}
+			if !slices.Contains(rule.Resources, resource) && !slices.Contains(rule.Resources, "*") {
+				continue
+			}
+			if !slices.Equal(rule.ResourceNames, []string{providerRoleName}) {
+				t.Errorf("WAO rule for %s has unexpected resourceNames %v", resource, rule.ResourceNames)
+			}
+			verbs = append(verbs, rule.Verbs...)
+		}
+		slices.Sort(verbs)
+		if !slices.Equal(verbs, want) {
+			t.Errorf("WAO verbs for %s = %v, want %v", resource, verbs, want)
+		}
 	}
 }
 

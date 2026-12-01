@@ -169,7 +169,8 @@ func (b *lockedBuffer) String() string {
 func (e *mainEnv) start(t *testing.T, args ...string) *managerProcess {
 	t.Helper()
 	cmd := exec.Command(e.binary, args...)
-	cmd.Env = append(os.Environ(), "KUBECONFIG="+e.kubeconfig, "OPERATOR_NAMESPACE="+testNamespace)
+	cmd.Env = append(os.Environ(), "KUBECONFIG="+e.kubeconfig, "OPERATOR_NAMESPACE="+testNamespace,
+		"OPERATOR_SERVICE_ACCOUNT=wao-main-test-manager")
 	for _, name := range images.Required {
 		cmd.Env = append(cmd.Env, name+"=example.test/operand:test")
 	}

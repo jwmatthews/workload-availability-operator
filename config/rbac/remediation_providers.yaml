@@ -1,0 +1,23 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: remediation-providers
+  labels:
+    app.kubernetes.io/name: workload-availability-operator
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.ext-remediation/aggregate-to-ext-remediation: "true"
+rules: []
+---
+# WAO sets the subjects in its actual namespace. Leave this field to its controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: remediation-providers
+  labels:
+    app.kubernetes.io/name: workload-availability-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: remediation-providers

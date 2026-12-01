@@ -487,7 +487,15 @@ bundle: verify-previous-version verify-skip-range ## Generate bundle manifests a
 	YQ=$(YQ) bash hack/manager-resource-descriptors.sh $(MANIFESTS_DIR)/bases/$(OPERATOR_NAME).clusterserviceversion.yaml
 	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
 	# LoadRestrictionsNone: config/operands/sbr/overlays/rbac lists a copied file that SBR's own kustomization omits.
-	$(KUSTOMIZE) build --load-restrictor LoadRestrictionsNone $(MANIFESTS_DIR) | $(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) --extra-service-accounts $(OPERAND_SERVICE_ACCOUNTS) $(BUNDLE_METADATA_OPTS)
+	# Omit subjects from the provider binding during bundle generation. If it names the WAO service account,
+	# operator-sdk copies only the role's static rules into CSV clusterPermissions and loses its aggregationRule.
+	# operator-sdk drops bindings with no subjects, so restore this binding from the same Kustomize output.
+	# After installation, WAO sets the subject to its service account in the installation namespace.
+	set -e -o pipefail; manifests=$$(mktemp); trap 'rm -f "$$manifests"' EXIT; \
+		$(KUSTOMIZE) build --load-restrictor LoadRestrictionsNone $(MANIFESTS_DIR) | tee "$$manifests" | \
+		$(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) --extra-service-accounts $(OPERAND_SERVICE_ACCOUNTS) $(BUNDLE_METADATA_OPTS); \
+		$(YQ) -e -N 'select(.kind == "ClusterRoleBinding" and .metadata.name == "$(OPERATOR_NAME)-remediation-providers")' "$$manifests" \
+			> bundle/manifests/$(OPERATOR_NAME)-remediation-providers_rbac.authorization.k8s.io_v1_clusterrolebinding.yaml
 	# operator-sdk reads config/webhook/service.yaml to fill the CSV webhook definitions and also emits it.
 	# OLM creates the Service that the registrations use, so the bundle does not carry this one.
 	rm -f bundle/manifests/workload-availability-operator-webhook-service_v1_service.yaml
