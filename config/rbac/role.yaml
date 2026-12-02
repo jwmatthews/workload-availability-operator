@@ -122,6 +122,25 @@ rules:
   verbs:
   - list
 - apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - workload-availability-operator-remediation-providers
+  resources:
+  - clusterrolebindings
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - workload-availability-operator-remediation-providers
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
   - remediation.medik8s.io
   resources:
   - nodehealthchecks

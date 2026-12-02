@@ -259,7 +259,7 @@ func TestAdmissionThroughAPIServer(t *testing.T) {
 		{"CREATE of a valid NodeHealthCheck is admitted", s.createValid},
 		{"CREATE with an invalid spec is rejected", s.rejectInvalid},
 		{"a duplicate template kind needs the annotation on each template in the cluster", s.duplicateBundledKind},
-		{"a duplicate template kind that is not in the WAO bundle needs a permission from an administrator", s.duplicateVendorKind},
+		{"a custom duplicate kind requires effective template list permission", s.duplicateVendorKind},
 		{"UPDATE and DELETE are rejected during a remediation until a status patch", s.remediationStatus},
 		{"without a serving listener, CREATE, UPDATE and DELETE fail and a status update passes", s.noListener},
 		{"a CRD deletion removes the NodeHealthChecks without a serving listener", s.crdDeletion},
@@ -358,8 +358,8 @@ func (s *admissionSuite) duplicateBundledKind(t *testing.T) {
 		"Using multiple templates of same kind is not supported for this template: duplicate template kind: MachineDeletionRemediationTemplate")
 }
 
-// Decision D2 of the NHC webhook plan: a template kind that is not in the WAO bundle has no list
-// permission. The answer is then "not supported", and the text does not show the cause.
+// This suite runs an API server without the Kubernetes role aggregation controller. Exercise the
+// admission result before and after the manager receives list permission on a custom kind.
 func (s *admissionSuite) duplicateVendorKind(t *testing.T) {
 	s.createTemplate(t, vendorTemplateGVK, "vendor-a")
 	s.createTemplate(t, vendorTemplateGVK, "vendor-b")
@@ -374,7 +374,7 @@ func (s *admissionSuite) duplicateVendorKind(t *testing.T) {
 		t.Errorf("one template of a kind that is not in the bundle was rejected: %v", err)
 	}
 
-	// The documented procedure: an administrator gives the WAO ServiceAccount list on the template resource.
+	// Model the effective list permission. The live provider test exercises Kubernetes aggregation.
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "vendor-template-list"},
 		Rules: []rbacv1.PolicyRule{{APIGroups: []string{vendorTemplateGVK.Group},

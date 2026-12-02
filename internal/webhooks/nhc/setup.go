@@ -21,8 +21,8 @@ import (
 // Infrastructure object is in the copied file cluster/capabilities.go (get, list, watch, as in NHC).
 
 // NHC admission lists the templates of one kind when a NodeHealthCheck has two escalating
-// remediations of that kind. Only the template kinds in the WAO bundle are here; test/offline
-// compares this list with the bundle. See docs/nhc-webhooks.md for other template kinds.
+// remediations of that kind. Keep the built-in grants for bundled templates. Custom providers
+// grant access through the aggregate role described in docs/nhc-webhooks.md.
 // +kubebuilder:rbac:groups=self-node-remediation.medik8s.io,resources=selfnoderemediationtemplates,verbs=list
 // +kubebuilder:rbac:groups=fence-agents-remediation.medik8s.io,resources=fenceagentsremediationtemplates,verbs=list
 // +kubebuilder:rbac:groups=storage-based-remediation.medik8s.io,resources=storagebasedremediationtemplates,verbs=list

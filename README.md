@@ -240,6 +240,7 @@ removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
    removes any remaining operand objects. WAO creates a new all-Disabled config the
    next time it starts (D4), which is harmless.
 3. Delete the Subscription and the CSV in `openshift-workload-availability`.
+4. If the installer retained `workload-availability-operator-remediation-providers`, delete its ClusterRoleBinding first and then its ClusterRole. A retained binding could grant permissions to a future account with the same name.
 
 ## Security notes
 
@@ -251,8 +252,10 @@ removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
   ClusterRoleBinding) ships as standalone bundle objects instead, because the SBR manager creates
   ClusterRoleBindings to those two ClusterRoles by name at runtime and a folded role would get an
   OLM-generated name. The operand ServiceAccounts and roles therefore exist
-  from install onward, even while every component is Disabled. WAO's own role holds no union of
-  operand rules. The operand rules include:
+  from install onward, even while every component is Disabled. WAO's manager also receives
+  the rules of every provider ClusterRole labeled `rbac.ext-remediation/aggregate-to-ext-remediation: "true"`.
+  A provider role can grant writes to remediation requests. See [NHC admission permissions](docs/nhc-webhooks.md).
+  The operand rules include:
   - SCC `use` on `privileged`, because the SNR and SBR CSVs grant it for their agents;
   - NMO's `oauth.openshift.io` wildcard;
   - cluster-wide `clusterroles` and `clusterrolebindings` management from NHC and SBR.

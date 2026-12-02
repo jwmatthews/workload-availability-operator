@@ -40,6 +40,20 @@ func readManagerDeployment(t *testing.T) *appsv1.Deployment {
 	return nil
 }
 
+func TestManagerGetsPodServiceAccount(t *testing.T) {
+	manager := readManagerDeployment(t).Spec.Template.Spec.Containers[0]
+	for _, env := range manager.Env {
+		if env.Name == "OPERATOR_SERVICE_ACCOUNT" {
+			source := env.ValueFrom
+			if source == nil || source.FieldRef == nil || source.FieldRef.FieldPath != "spec.serviceAccountName" {
+				t.Fatal("OPERATOR_SERVICE_ACCOUNT must come from spec.serviceAccountName")
+			}
+			return
+		}
+	}
+	t.Fatal("manager lacks OPERATOR_SERVICE_ACCOUNT")
+}
+
 func TestManagerRunsTwoReplicasWithLeaderElection(t *testing.T) {
 	deployment := readManagerDeployment(t)
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 {

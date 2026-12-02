@@ -79,6 +79,7 @@ var _ = BeforeSuite(func() {
 		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Namespace: ns, Images: testImages(),
 		CentralAdmissionReady: listenerReady.Load,
 	}).SetupWithManager(mgr)).To(Succeed())
+	Expect(SetupProviderBinding(mgr, ns, testManagerServiceAccount)).To(Succeed())
 	go func() { defer GinkgoRecover(); Expect(mgr.Start(ctx)).To(Succeed()) }()
 })
 

@@ -82,13 +82,13 @@ for r in $ca_roles; do
   grep -qx node-healthcheck-controller-manager <<<"$bound" || problem "nhc: Role $r (client CA extension-apiserver-authentication) is bound to [$(tr '\n' ' ' <<<"$bound")], not node-healthcheck-controller-manager"
 done
 
-# 5. The bundle carries no standalone Role or RoleBinding, only the SBR agent's ServiceAccount and
-# ClusterRoleBinding, and only known ClusterRoles.
+# 5. Only the expected standalone resources may ship in the bundle.
 for f in bundle/manifests/*.yaml; do
   kind=$("$YQ" '.kind' "$f"); name=$("$YQ" '.metadata.name' "$f")
   case "$kind/$name" in
     ClusterServiceVersion/*|CustomResourceDefinition/*) ;;
     ServiceAccount/sbr-operator-sbr-agent|ClusterRoleBinding/sbr-operator-sbr-agent-rolebinding) ;;
+    ClusterRole/workload-availability-operator-remediation-providers|ClusterRoleBinding/workload-availability-operator-remediation-providers) ;;
     ClusterRole/sbr-operator-sbr-agent-role|ClusterRole/sbr-operator-sbr-agent-privileged-scc) ;;
     ClusterRole/*-metrics-reader|ClusterRole/*-ext-remediation|ClusterRole/*-admin-role|ClusterRole/*-editor-role|ClusterRole/*-viewer-role) ;;
     Role/node-healthcheck-prometheus-k8s|RoleBinding/node-healthcheck-prometheus-k8s) ;; # NHC OCP packaging: platform Prometheus discovery in the operand namespace

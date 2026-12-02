@@ -133,6 +133,11 @@ func main() {
 		setupLog.Error(nil, "OPERATOR_NAMESPACE must be set (downward API)")
 		os.Exit(1)
 	}
+	serviceAccountName := os.Getenv("OPERATOR_SERVICE_ACCOUNT")
+	if serviceAccountName == "" {
+		setupLog.Error(nil, "OPERATOR_SERVICE_ACCOUNT must be set (downward API)")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -256,6 +261,10 @@ func main() {
 		CentralAdmissionReady: listener.Ready(mgr),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "WorkloadAvailabilityConfig")
+		os.Exit(1)
+	}
+	if err = controller.SetupProviderBinding(mgr, operatorNamespace, serviceAccountName); err != nil {
+		setupLog.Error(err, "unable to watch the remediation provider binding")
 		os.Exit(1)
 	}
 	// Create the all-Disabled singleton once this replica leads (design brief D4).
