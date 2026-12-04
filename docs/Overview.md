@@ -6,9 +6,6 @@ the existing behavior.
 
 See [github.com/medik8s/.github/tree/main/designs/workload-availability-operator/0075-consolidated-operator](https://github.com/medik8s/.github/tree/main/designs/workload-availability-operator/0075-consolidated-operator) for more in depth design.
 
-## Goal
-Medik8s 5.9 published as a single operator.
-
 ## High Level Understanding
 ![WAO High Level](images/WAO_High_Level.svg)
  
@@ -35,14 +32,15 @@ WAO is **not** responsible for the business logic of each operand.
     - Deploys all CRDs (including all operand CRDs and WAO's CRDs)
     - Deploys all RBAC (including all operand RBAC and WAO's RBAC)
     - Deploys the WAO operator
+    - Deploys Webhooks
 - **WAO**
+  - Serves operand webhooks, these have been copied from each operand and are running in the main WAO manager process.
   - On enable
     - Deploys the operand's runtime manifests
   - On disable
     - Removes the operand's runtime manifests
 - **Operand**
   - Responsible for reconciling its CRs
-  - Currently runs their own webhook server, we likely will want to move this to run in the main WAO manager process.
 
 ### What does install of WAO look like?
 
@@ -52,15 +50,11 @@ WAO is **not** responsible for the business logic of each operand.
 3. All operands are set to be disabled by default
 4. User needs to enable operands 
 5. After enabling operands, the WAO operator will reconcile the operand's runtime manifests
-  6. It will create the Deployment, Service, ConfigMaps, and Webhooks of the operand.
+6. It will create the Deployment, Service, ConfigMaps, and Webhooks of the operand.
+    - Example: [internal/operands/manifests/nhc/objects.yaml](internal/operands/manifests/nhc/objects.yaml)
+    - Example: [internal/operands/manifests/snr/objects.yaml](internal/operands/manifests/snr/objects.yaml)
+    - Example: [internal/operands/manifests/sbr/objects.yaml](internal/operands/manifests/sbrobjects.yaml)
 
-#### How does a user enable/disable an operand?
-
-Edit the `WorkloadAvailabilityConfig` CR called `cluster` to enable or disable an operand.
-
-**Enabling a component can have immediate effects.** For example, SNR starts
-privileged node agents when enabled. NMO requires a separate `NodeMaintenance`
-request before it drains a node. The trial below uses NMO.
 
 ## Why the design uses these boundaries
 
@@ -76,13 +70,14 @@ request before it drains a node. The trial below uses NMO.
   node agent. Administrators choose which components to activate.
 - **Preserve resource ownership.** WAO reports a conflict if a required object
   already exists without WAO ownership. It does not adopt that object.
-- **Make disabling explicit.** WAO removes the resources it manages, including
-  webhooks. The FAR, NHC, NMO and SNR webhooks are an exception: the WAO manager serves them in each
-  state, as [FAR admission webhooks in WAO](far-webhooks.md),
-  [NHC admission webhooks in WAO](nhc-webhooks.md),
-  [NMO admission webhook in WAO](nmo-webhooks.md) and
-  [SNR admission webhooks in WAO](snr-webhooks.md) describe. It preserves webhook failure policies and never changes `Fail` to
-  `Ignore`. One SNR entry has `Ignore` in SNR, and WAO keeps that value. Objects created by an upstream controller can remain.
+- **Make disabling explicit.** WAO removes the resources it manages.
+
+#### How does a user enable/disable an operand?
+
+Edit the `WorkloadAvailabilityConfig` CR called `cluster` to enable or disable an operand.
+
+**Enabling a component can have immediate effects.** For example, SNR starts
+privileged node agents when enabled, while SBR will wait for further configuration before launching it's agents.
 
 Disabling a component stops its manager. It also deletes SNR agent DaemonSets
 in the install namespace and SBR agent DaemonSets across all namespaces, waiting
@@ -90,9 +85,49 @@ for the managers to stop before removing agents. Other objects created by the co
 native API objects, certificates) can remain active or await that manager. WAO
 reports detected retained objects in `status.components[].retainedResources`
 with phase `DisableIncomplete`.
-Complete active maintenance or remediation before disabling a component.
-See [Enabled and Disabled behavior](../README.md#what-enabled-and-disabled-mean)
-for the component-specific consequences.
+**Note:** It is currently the administrators responsibility to complete active maintenance or remediations before disabling a component.
+
+#### What Enabled and Disabled mean
+
+**Enabled** (`enabled: true`) applies the component's operand objects with server-side apply: the
+manager Deployment, Services, ConfigMaps and webhook configurations, rendered from the
+copied upstream configuration (the `objects.yaml` embedded in the binary) with the selected
+image references substituted. The operand ServiceAccounts, Roles and bindings are not part of
+this: OLM creates them from the WAO CSV at install, and they exist whether or not the
+component is Enabled. The phase becomes
+`Available` once the managers are ready and, for NHC, SNR, FAR and NMO, the
+service-ca CA bundles are injected into the webhooks.
+
+**Disabled** (`enabled: false`, the default for every component) means WAO has not created, or has
+removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
+
+- Installing WAO creates no remediation policy, remediation request, native config,
+  node agent, operand Deployment or webhook configuration. The CRDs are installed
+  regardless, because the CSV owns them (D8).
+- Disabling removes the component's webhook configurations along with the manager. A `Fail` webhook without a backend would block even deleting the component's objects, and WAO never switches a webhook to `Ignore`. While a component is disabled its objects are not validated.
+  FAR, NHC, NMO and SNR are the exceptions: the WAO manager serves their admission in each state. See [FAR admission webhooks in WAO](docs/far-webhooks.md), [NHC admission webhooks in WAO](docs/nhc-webhooks.md), [NMO admission webhook in WAO](docs/nmo-webhooks.md) and [SNR admission webhooks in WAO](docs/snr-webhooks.md).
+  A `SelfNodeRemediationConfig` that is created while SNR is disabled is validated, but no agent starts until SNR is enabled.
+  A `NodeMaintenance` that is created while NMO is disabled is validated, but no controller acts on it until NMO is enabled.
+  A `NodeHealthCheck` whose status shows a remediation stays protected while NHC is disabled; the NHC document gives the procedure.
+- Disable is **manager-level**. It removes the component manager and webhooks,
+  and for SNR and SBR also deletes their agent DaemonSets. WAO waits for the
+  manager Deployment and its pods to disappear before deleting agent DaemonSets,
+  then waits for their pods to terminate. These stages report `Progressing` and
+  preserve the pods' termination grace periods. SBR agent cleanup and retained
+  config reporting cover every namespace; SNR remains scoped to the install
+  namespace. It does **not** stop
+  other objects the component created: SNR's default config, template and
+  certificate Secret stay, as would SBR's config and storage objects. WAO reports
+  this as phase `DisableIncomplete` with the objects listed in `retainedResources`.
+- Native objects that a disabled manager would reconcile are stranded: an active
+  `NodeMaintenance` keeps its node cordoned, and FAR, MDR, SNR and SBR remediation
+  objects keep their finalizers. Disable a component only when it has no active
+  work.
+- Objects the upstream managers create at runtime (NHC's aggregation ClusterRole,
+  ConsolePlugin and the `medik8s-leases` namespace) are left behind by upstream,
+  not by WAO. WAO never adopts or deletes objects it did not create.
+
+#### Example of the WorkloadAvailabilityConfig cluster resource
 
 See [/config/samples/workloadavailability_v1alpha1_workloadavailabilityconfig.yaml](/config/samples/workloadavailability_v1alpha1_workloadavailabilityconfig.yaml)
 ```yaml
@@ -115,29 +150,33 @@ spec:
     machineDeletionRemediation:
       enabled: false
 ```
+
 - For testing there is a script [hack/enable_all.sh](../hack/enable_all.sh)
 - You can also tweak the memory and cpu limits and requests for each operand, [config/samples/workloadavailability_v1alpha1_workloadavailabilityconfig_resources.yaml](../config/samples/workloadavailability_v1alpha1_workloadavailabilityconfig_resources.yaml)
     - See [docs/configuring-operand-resources.md](/docs/configuring-operand-resources.md) for more info
   
 ### How upstream configuration becomes a WAO release
+WAO copies each operand's `config/` tree and applies its own Kustomize overlays.
+Refreshing the copy leaves WAO's adjustments intact. WAO is following a pattern seen in how [OADP updates operand configuration](https://github.com/openshift/oadp-operator/blob/oadp-dev/Makefile).
 
-WAO copies each upstream `config/` directory into this repository. Kustomize
+- See WAO's [docs/operand-config-overlays.md](docs/operand-config-overlays.md) for background information of what/why we are doing this.
+- See WAO's [docs/updating-operand-manifests.md](docs/updating-operand-manifests.md) for guidance of how to update an operand.
+
+Below is additional context to help share information. 
+
+WAO copies each upstream operand's `config/` directory into this repository under `config/operands/<operand-name>/config`. Kustomize
 overlays apply WAO's adjustments without editing the copied files.
 
-```text
-Copied upstream config/
-  ├─ CRDs and RBAC overlay → OLM bundle
-  └─ Runtime overlay → manifests embedded in the WAO binary
-
-## Concerns for an operand developer ...
-### How do we sync operand changes to WAO?
-When we talk about WAO managing an operand we can think of 4 concerns for the operand:
+#### Concerns for an operand developer
+##### How do we sync operand changes to WAO?
+When we talk about WAO managing an operand we can think of the below concerns
 - Operand Image(s): WAO needs to know what images to use for the operand
 - CRDs:  WAO needs to have the CRD definitions which match the operand's image
 - RBAC:  WAO needs to have the RBAC resources which match the operand's image
+- Webhooks: WAO needs to serve the operands webhooks from the WOA manager so the webhooks are available even when the operand is disabled.
 - Runtime manifests: WAO needs to know what runtime manifests to deploy for the operand
 
-The above is addressed by:
+The above (minus webhooks) are addressed by:
 1. Copying the operand's `config` directory into `config/operands/<operand-name>/config`
     - Each operand has it's own directory at `config/operands/<operand-name>/`
     - Under this directory are 2 subdirectories
@@ -179,7 +218,7 @@ The above is addressed by:
     - name: RELATED_IMAGE_NMO_MANAGER
       value: quay.io/medik8s/node-maintenance-operator:wao
   ```
-#### Scripted way to sync operands into WAO - make update-operand-manifests
+##### Scripted way to sync operands into WAO - make update-operand-manifests
 We have a make target that can help to sync the operand manifests and set its images.
 1. Edit [operands.yaml](/operands.yaml)
    - Ensure you have a local checkout of the operand repo at the branch you want
@@ -200,7 +239,7 @@ Or you can walk through a: `make docker-build docker-push bundle-build bundle-pu
   - [hack/olmv1-make-and-deploy-wao.sh](/hack/olmv1-make-and-deploy-wao.sh)
   - [hack/olmv1-purge-wao.sh](/hack/olmv1-purge-wao.sh)
 
-Before you deploy WAO to your cluster you need to uninstall any existing medik8s operators.
+**Before you deploy WAO to your cluster you need to uninstall any existing medik8s operators.**
 After you have WAO running on your cluster you need to enable the components you want to use.
 - See [hack/enable_all.sh](/hack/enable_all.sh)
 
@@ -214,28 +253,3 @@ The upgrade scenario is still being tested, the expected workflow is:
 6. Install WAO
 7. Enable components that match was installed/enabled on cluster prior
 8. Cluster exists maintenance window
-
-- First phase of work is walking through the manual upgrade flow and then working towards this in a CLI.
-- Would like to have a declarative way to run this flow for shops that have fully adopted GitOps.
-  - Assume Plan to publish an Argo and pipelines workflow as a reference
-  - Note upgrade tooling is targetted for a 5.8.z cycle
-- Need to learn more of how Virt AutoPilot is integrating medik8s, this is likely where we can smooth the upgrade experience for many virt users.
-
-## Current Status
-### Testing
-- Testing is early, we've started to capture notes here:
-   - https://github.com/medik8s/.github/wiki/wao-testing
-- Beginning to setup automated tests starting with:
-   - https://github.com/openshift/rhwa-system-tests/pull/112
-### 'wao' branch
-WAO is setup to track the `wao` branch of each operand's repo.
-The `wao` branch started from each operand's`medik8s5.8` branch as of 11/2/2026
-
-## Next Steps
-1. Testing: Work to understand if there are blockers that prevent the goal of WAO for medik8s 5.9
-2. Iron out the upgrade scenario 
-3. Additional cleanup in WAO code:
-    - Implement `bundle-k8s`, we currently only create a bundle for `ocp`
-    - Consider: Bring webhooks to run in the WAO process so they are available and running even when a component is disabled.
-    - Consider: Rewrite the internal/operands/manifests/`<operand name>`/objects.yaml in Go and stop trying to sync from the operand repo.
-    - Consider: In future releases refactoring the code layout to better conform to kubebuilder https://book.kubebuilder.io/reference/project-config.html

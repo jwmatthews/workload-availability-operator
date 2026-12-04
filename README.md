@@ -1,9 +1,7 @@
 # WAO — Workload Availability Operator
 
-The Workload Availability Operator (WAO) is a single operator that consolidates the [medik8s](https://github.com/medik8s) operators and deploys them as managed operands.
-
-Start with the [overview and first trial](docs/Overview.md) for the design,
-key decisions, and a guided installation.
+The Workload Availability Operator (WAO) is a single operator that consolidates the [medik8s](https://github.com/medik8s) operators and deploys them as managed operands. 
+  * _Note that each operand continues to be developed in their respective repositories with WAO serving primarily as a means of packaging these operands and deploying as a single unit._
 
 WAO installs all six upstream components as managed operands:
 
@@ -15,6 +13,8 @@ WAO installs all six upstream components as managed operands:
 | [Fence Agents Remediation (FAR)](https://github.com/medik8s/fence-agents-remediation) | Remediates nodes by running fence agents against their management interfaces |
 | [Machine Deletion Remediation (MDR)](https://github.com/medik8s/machine-deletion-remediation) | Remediates nodes by deleting their Machine so the Machine API replaces it |
 | [Node Maintenance (NMO)](https://github.com/medik8s/node-maintenance-operator) | Cordons and drains a node on explicit request |
+
+**This operator does NOT intend to change the behavior or functionality of the underlying components.  Success for this operator is to simplify the publishing of the operands as a single entity.**
 
 ## The main idea
 
@@ -50,10 +50,23 @@ items:
         enabled: false
     ...
 ```
-This operator does NOT intend to change the behavior or functionality of the underlying components.  Success for this operator is to simplify the publishing of the operands as a single entity.  Allow development to continue to happen in their respective repositories, sync the updated RBAC and CRD to include WAO's bundle, and publish a single operator from this repository.
+  - Set `spec.components.<key>.enabled` to `true` to enable a component. The default is `false` for all six components.
+  - Set `spec.components.<key>.manager.resources` to configure its manager CPU and memory. Omitted resource values retain the packaged defaults.
+
+See [Configure operand manager resources](docs/configuring-operand-resources.md) for examples, console instructions, validation, and migration requirements.
 
 
-## Layout
+## Getting Started
+### Persona: Cluster Administrator 
+ - See: Cluster administrator documentation at: [docs/user/README.md](docs/user/README.md)
+
+## Developer Documentation (Medik8s Contributor)
+1. Start with reviewing the initial design:
+    - Read: [github.com/medik8s/.github/blob/main/designs/workload-availability-operator/0075-consolidated-operator/README.md](https://github.com/medik8s/.github/blob/main/designs/workload-availability-operator/0075-consolidated-operator/README.md)
+2. Read the Overview for a developer
+    - Read: [docs/Overview](docs/Overview.md)
+
+### Repository Layout
 
 | Path | Contents |
 | --- | --- |
@@ -69,86 +82,20 @@ This operator does NOT intend to change the behavior or functionality of the und
 | `bundle/` | Generated OLM bundle: one CSV, thirteen CRDs, operand RBAC |
 | `config/catalog/`, `catalog/` | Catalog templates and rendered file-based catalog |
 
-## Updating operand configuration
+### Updating operand configuration
 
 WAO copies each operand's `config/` tree and applies its own Kustomize overlays.
-Refreshing the copy leaves WAO's adjustments intact. This follows OADP's direct-copy
-[update targets](https://github.com/openshift/oadp-operator/blob/oadp-dev/Makefile).
+Refreshing the copy leaves WAO's adjustments intact. WAO is following a pattern seen in how [OADP updates operand configuration](https://github.com/openshift/oadp-operator/blob/oadp-dev/Makefile).
 
-See [operand configuration: copy, then split into two slices](docs/operand-config-overlays.md)
-for why the copy is split into an install-time RBAC overlay and an enable-time runtime
-overlay, and the [developer guide](docs/updating-operand-manifests.md) for setup, expected
-file changes, and troubleshooting.
+- See WAO's [docs/operand-config-overlays.md](docs/operand-config-overlays.md) for background information of what/why we are doing this.
+- See WAO's [docs/updating-operand-manifests.md](docs/updating-operand-manifests.md) for guidance of how to update an operand.
 
-```sh
-# Edit operands.yaml source paths/branches and image repositories/tags.
-make update-nhc-manifests
+### Install from source
+As a developer you can build/deploy from source via targets in the Makefile, below are 2 examples you may follow
 
-# Prepare runtime objects for the WAO binary.
-make operand-manifests
+#### `make dev-olm-deploy`
 
-# Generate normalized bundle content when ready for packaging.
-make bundle-reset
-```
-
-The three steps have separate responsibilities:
-
-- **Copy:** `update-nhc-manifests`, `update-snr-manifests`, `update-sbr-manifests`,
-  `update-far-manifests`, `update-mdr-manifests`, and `update-nmo-manifests` refresh one
-  operand and synchronize its image settings. `update-operand-manifests` does all six
-  sequentially. These targets neither render objects nor generate a bundle.
-- **Render:** `operand-manifests` synchronizes `RELATED_IMAGE_*` in
-  `config/manager/manager.yaml` and generates `internal/operands/manifests/<key>/objects.yaml`.
-  The embedded objects carry `__WAO_<ENV>__:placeholder` image tokens that the operator
-  replaces with its `RELATED_IMAGE_*` values at reconcile time. It needs no operand checkout.
-- **Package:** `bundle` or `bundle-reset` generates the OLM bundle from copied CRDs
-  and WAO RBAC overlays. Platform-specific adjustments belong in overlays/packaging,
-  selected through `MANIFESTS_DIR`. This change retains the existing OpenShift
-  integration; `bundle-k8s` is currently an alias, not a separate Kubernetes bundle.
-
-Set checkout paths and branches for your machine in `operands.yaml` before copying:
-
-```yaml
-operands:
-  nhc:
-    source:
-      path: ../node-healthcheck-operator
-      branch: main
-    images:
-      RELATED_IMAGE_NHC_MANAGER:
-        repository: quay.io/medik8s/node-healthcheck-operator
-        tag: latest
-      # NHC also selects its console image independently; see operands.yaml.
-```
-
-`source.path` names a Git repository root, relative to WAO's root or absolute.
-Use an explicit path rather than `~` or `$VARIABLE`; YAML values have no shell
-expansion. The expected branch must already be checked out. Missing paths,
-detached HEAD, or a branch mismatch fail before replacing configuration; the helper
-never fetches or switches branches. Copying includes uncommitted and untracked
-files under `config/` and removes stale files from WAO's previous copy. Samples are
-copied as source content; updating does not apply them or add them to WAO samples.
-
-Each image has its own repository and tag, including the NHC console and SBR agent.
-Tags such as `latest`, `wao`, and `v0.12.0` are used literally. The helper trusts your
-source/image combination: it does not contact a registry, resolve digests, infer
-source commits, or require an image to have been published. The runtime overlays are
-static and need no edit when a tag changes. This does not add tag polling, automatic
-rollouts, or different pull policies.
-
-Supported Make builds (`manager`, `run`, `docker-build`, and the shared `dev-build`)
-perform the render step before compiling WAO. They never refresh source checkouts.
-Before bypassing Make with a direct `podman build` or `docker build`, run
-`make operand-manifests` yourself; the Dockerfile consumes the prepared files.
-
-Never hand-edit generated runtime objects. `make verify-operand-manifests` regenerates,
-compares against the files it found, including uncommitted updates, restores them, and
-reports any drift; it also checks RBAC and bundle shape. Bundle freshness is checked separately by
-`make test` through `bundle-reset` and `verify-no-changes`.
-
-## Development
-
-Use the shared medik8s/tools targets to build and install WAO:
+Use the shared [medik8s/tools](https://github.com/medik8s/tools) targets to build and install WAO:
 
 ```sh
 KUBECONFIG=/path/to/disposable.kubeconfig make dev-olm-deploy DEV_CLUSTER_TYPE=external
@@ -160,79 +107,12 @@ with a short TTL (default two hours); redeploy if they expire. Development packa
 rewrites the bundle and manager image setting; run `make bundle-reset` before tests
 or a commit. Every component keeps `enabled: false` after installation.
 
-### Running tests
+#### hack/wao-make_and_deploy.sh
+Use (or read as a reference) [hack/wao-make_and_deploy.sh](hack/wao-make_and_deploy.sh) to run through the make commands to build WAO from source and deploy to a cluster.
 
-If you want to run tests, run:
-```sh
-make test                     # Go unit and envtest suites
-make test-offline             # verify-operand-manifests plus the operand pipeline regression tests (no cluster)
-make e2e-tests                # rhwa-system-tests against a deployed WAO (KUBECONFIG required)
-make e2e-ci-test              # same, but runs the tests in the prebuilt CI image via CONTAINER_TOOL
-```
-
-The e2e targets run the same rhwa-system-tests feature and label filter as the
-CI prow job, either from a tmp-dir clone (`e2e-tests`) or from the prebuilt CI
-image (`e2e-ci-test`). See [Run e2e tests](docs/e2e-tests.md) for
-prerequisites, variables, and examples.
-
-GitHub Actions runs the Go suites, lint, `make verify-operand-manifests` and the offline tests.
-
-## Configure component resources
-
-Set `spec.components.<key>.enabled` to `true` to enable a component.
-The default is `false` for all six components.
-Set `spec.components.<key>.manager.resources` to configure its manager CPU and memory.
-Omitted resource values retain the packaged defaults.
-
-Use the OpenShift console CSV details controls to edit `WorkloadAvailabilityConfig/cluster`.
-Each component has an Enabled switch and Manager Resources controls.
-WAO normally creates this singleton automatically.
-
-See [Configure operand manager resources](docs/configuring-operand-resources.md)
-for examples, console instructions, validation, and migration requirements.
-The boolean API replaces `state` in `v1alpha1` and requires a controlled upgrade for existing installations.
-
-## What Enabled and Disabled mean
-
-**Enabled** (`enabled: true`) applies the component's operand objects with server-side apply: the
-manager Deployment, Services, ConfigMaps and webhook configurations, rendered from the
-copied upstream configuration (the `objects.yaml` embedded in the binary) with the selected
-image references substituted. The operand ServiceAccounts, Roles and bindings are not part of
-this: OLM creates them from the WAO CSV at install, and they exist whether or not the
-component is Enabled. The phase becomes
-`Available` once the managers are ready and, for NHC, SNR, FAR and NMO, the
-service-ca CA bundles are injected into the webhooks.
-
-**Disabled** (`enabled: false`, the default for every component) means WAO has not created, or has
-removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
-
-- Installing WAO creates no remediation policy, remediation request, native config,
-  node agent, operand Deployment or webhook configuration. The CRDs are installed
-  regardless, because the CSV owns them (D8).
-- Disabling removes the component's webhook configurations along with the manager. A `Fail` webhook without a backend would block even deleting the component's objects, and WAO never switches a webhook to `Ignore`. While a component is disabled its objects are not validated.
-  FAR, NHC, NMO and SNR are the exceptions: the WAO manager serves their admission in each state. See [FAR admission webhooks in WAO](docs/far-webhooks.md), [NHC admission webhooks in WAO](docs/nhc-webhooks.md), [NMO admission webhook in WAO](docs/nmo-webhooks.md) and [SNR admission webhooks in WAO](docs/snr-webhooks.md).
-  A `SelfNodeRemediationConfig` that is created while SNR is disabled is validated, but no agent starts until SNR is enabled.
-  A `NodeMaintenance` that is created while NMO is disabled is validated, but no controller acts on it until NMO is enabled.
-  A `NodeHealthCheck` whose status shows a remediation stays protected while NHC is disabled; the NHC document gives the procedure.
-- Disable is **manager-level**. It removes the component manager and webhooks,
-  and for SNR and SBR also deletes their agent DaemonSets. WAO waits for the
-  manager Deployment and its pods to disappear before deleting agent DaemonSets,
-  then waits for their pods to terminate. These stages report `Progressing` and
-  preserve the pods' termination grace periods. SBR agent cleanup and retained
-  config reporting cover every namespace; SNR remains scoped to the install
-  namespace. It does **not** stop
-  other objects the component created: SNR's default config, template and
-  certificate Secret stay, as would SBR's config and storage objects. WAO reports
-  this as phase `DisableIncomplete` with the objects listed in `retainedResources`.
-- Native objects that a disabled manager would reconcile are stranded: an active
-  `NodeMaintenance` keeps its node cordoned, and FAR, MDR, SNR and SBR remediation
-  objects keep their finalizers. Disable a component only when it has no active
-  work.
-- Objects the upstream managers create at runtime (NHC's aggregation ClusterRole,
-  ConsolePlugin and the `medik8s-leases` namespace) are left behind by upstream,
-  not by WAO. WAO never adopts or deletes objects it did not create.
-
-## Uninstall
+When you want to uninstall WAO you may refer to [hack/wao-purge.sh](hack/wao-purge.sh) to perform a thorough uninstall WAO.
+ 
+### Uninstall
 
 1. Set every component's `enabled` field to `false`.
    Wait for each phase to be `Disabled` or `DisableIncomplete`.
@@ -241,6 +121,26 @@ removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
    next time it starts (D4), which is harmless.
 3. Delete the Subscription and the CSV in `openshift-workload-availability`.
 4. If the installer retained `workload-availability-operator-remediation-providers`, delete its ClusterRoleBinding first and then its ClusterRole. A retained binding could grant permissions to a future account with the same name.
+
+### Running tests
+If you want to run tests, run:
+```sh
+make test                     # Go unit and envtest suites
+make test-offline             # verify-operand-manifests plus the operand pipeline regression tests (no cluster)
+make e2e-tests                # rhwa-system-tests against a deployed WAO (KUBECONFIG required)
+make e2e-ci-test              # same, but runs the tests in the prebuilt CI image via CONTAINER_TOOL
+```
+
+GitHub Actions runs the Go suites, lint, `make verify-operand-manifests` and the offline tests.
+
+#### e2e tests
+The bulk of tests are here: [openshift/rhwa-system-tests](https://github.com/openshift/rhwa-system-tests/tree/main)
+
+The e2e targets run the same rhwa-system-tests feature and label filter as the
+CI prow job, either from a tmp-dir clone (`e2e-tests`) or from the prebuilt CI
+image (`e2e-ci-test`). See [Run e2e tests](docs/e2e-tests.md) for
+prerequisites, variables, and examples.
+
 
 ## Security notes
 
