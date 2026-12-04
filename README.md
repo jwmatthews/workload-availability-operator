@@ -114,6 +114,18 @@ When you want to uninstall WAO you may refer to [hack/wao-purge.sh](hack/wao-pur
  
 ### Uninstall
 
+For the full administrator procedure, see
+[Uninstalling the Workload Availability Operator](docs/user/uninstalling.md).
+
+Before you start, confirm that no component has active work. Disabling a
+component stops its manager: an active `NodeMaintenance` keeps its node cordoned,
+and remediation requests keep their finalizers.
+
+```sh
+oc get selfnoderemediation,fenceagentsremediation,machinedeletionremediation,storagebasedremediation -A
+oc get nodemaintenance
+```
+
 1. Set every component's `enabled` field to `false`.
    Wait for each phase to be `Disabled` or `DisableIncomplete`.
 2. Delete the config: `oc delete workloadavailabilityconfig cluster`. Its finalizer

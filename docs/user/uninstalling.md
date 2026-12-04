@@ -199,6 +199,8 @@ order carefully:
 ### Before you begin
 
 - Log in as a user with `cluster-admin` privileges.
+- Confirm that no remediation or node maintenance is in progress, as described
+  in [Before you begin](#before-you-begin) of the CLI procedure.
 - Complete steps 1 to 4 of the CLI procedure:
   - Disable every component, for example with the **Enabled** switches in the
     **Workload Availability Config** tab, and wait for each component to show

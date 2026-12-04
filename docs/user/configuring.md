@@ -83,6 +83,16 @@ You can enable or disable a component at any time by editing
   policy with a pause request shows `Paused`, and a disabled policy shows
   `Disabled`, even while a remediation that it started is still in progress.
 
+  > **WARNING:** Node Health Check keeps watching nodes until you disable it. If
+  > a node becomes unhealthy between the check and the change, NHC can start a
+  > remediation that stays unfinished after NHC stops. Disable NHC when the
+  > cluster is healthy, and check the remediation records again right after the
+  > change. If a record appeared, enable NHC again and let the remediation
+  > finish.
+
+  <!-- TODO(#88): document the pause sequence (wait, pause, re-check) once it is
+       settled. A paused NHC does not finish running remediations. -->
+
 ### Procedure
 
 To change a component by using the web console:
@@ -113,7 +123,7 @@ $ oc patch workloadavailabilityconfig cluster --type merge \
   - An enabled component shows `Progressing` and then `Available`.
   - A disabled Self Node Remediation or Storage-Based Remediation component
     shows `Progressing` while its manager and then its node agents stop, then
-    `Disabled`.
+    `Disabled` or `DisableIncomplete`.
   - Other disabled components change to `Disabled` or `DisableIncomplete`
     right away. Their manager pods can still be terminating for a short time. To confirm that they are
     gone, check the pods:

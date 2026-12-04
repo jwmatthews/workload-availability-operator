@@ -130,14 +130,20 @@ in progress.
      done
    ```
 
-4. Check that no remediation or node maintenance request exists:
+4. Check that no remediation or node maintenance request exists. A cluster that
+   did not install all six operators has no CRD for some request kinds, so first
+   find the request kinds that exist:
 
    ```terminal
-   $ oc get selfnoderemediation,fenceagentsremediation,machinedeletionremediation,storagebasedremediation -A
-   $ oc get nodemaintenance
+   $ kinds=$(oc get crd -o name \
+       | grep -E '/(selfnoderemediations|fenceagentsremediations|machinedeletionremediations|storagebasedremediations|nodemaintenances)\.' \
+       | cut -d/ -f2 | paste -sd, -)
+   $ echo "$kinds"
+   $ oc get "$kinds" -A
    ```
 
-   Wait until both commands return `No resources found`.
+   Wait until the last command returns `No resources found`. If `echo` prints
+   nothing, none of the request CRDs exist and no request can be in progress.
 
    > **IMPORTANT:** Do not delete these requests to continue. A remediation that
    > is deleted while it is in progress can leave a node cordoned, tainted or only
@@ -269,20 +275,30 @@ the operators remove their own finalizers.
    deletes only if no request exists:
 
    ```terminal
-   $ requests=$(oc get selfnoderemediation,fenceagentsremediation,machinedeletionremediation,storagebasedremediation -A -o name; \
-                oc get nodemaintenance -o name)
-   $ if [ -n "$requests" ]; then
-       echo "Requests in progress, wait and run this step again:"; echo "$requests"
+   $ requests=""
+   $ if ! crds=$(oc get crd -o name); then
+       echo "Cannot list CRDs. Not deleting anything."
      else
-       for g in remediation.medik8s.io self-node-remediation.medik8s.io \
-                storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
-                machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
-         for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
-           oc delete "$crd" --all -A
+       kinds=$(printf '%s\n' "$crds" \
+         | grep -E '/(selfnoderemediations|fenceagentsremediations|machinedeletionremediations|storagebasedremediations|nodemaintenances)\.' \
+         | cut -d/ -f2 | paste -sd, -)
+       if [ -n "$kinds" ] && ! requests=$(oc get "$kinds" -A -o name); then
+         echo "The request check failed. Not deleting anything."
+       elif [ -n "$requests" ]; then
+         echo "Requests in progress, wait and run this step again:"; echo "$requests"
+       else
+         for g in remediation.medik8s.io self-node-remediation.medik8s.io \
+                  storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
+                  machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
+           for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
+             oc delete "$crd" --all -A
+           done
          done
-       done
+       fi
      fi
    ```
+
+   The command deletes nothing if it cannot list the CRDs or the requests.
 
    > **WARNING:** Node Health Check keeps running until its `NodeHealthCheck`
    > resources are deleted, which the loop does first. A machine health check

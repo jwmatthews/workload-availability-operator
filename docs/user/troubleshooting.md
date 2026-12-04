@@ -420,6 +420,23 @@ Resolution
          --type merge -p '{"metadata":{"finalizers":null}}'
      ```
 
+     If the patch fails with `failed calling webhook`, a WAO admission webhook
+     registration remains, but nothing serves it. This can happen when the WAO
+     cluster service version still exists but its manager cannot run. List the
+     registrations:
+
+     ```terminal
+     $ oc get validatingwebhookconfiguration,mutatingwebhookconfiguration \
+         -l olm.owner.namespace=openshift-workload-availability
+     ```
+
+     Delete them only if the WAO manager is gone, then repeat the patch:
+
+     ```terminal
+     $ oc delete validatingwebhookconfiguration,mutatingwebhookconfiguration \
+         -l olm.owner.namespace=openshift-workload-availability
+     ```
+
   5. Check that the namespace is gone, then remove any cordon or taint that the
      stopped component left. See
      [A node stays cordoned or tainted after a component was disabled](#a-node-stays-cordoned-or-tainted-after-a-component-was-disabled).

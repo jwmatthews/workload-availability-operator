@@ -50,10 +50,10 @@ WAO is **not** responsible for the business logic of each operand.
 3. All operands are set to be disabled by default
 4. User needs to enable operands 
 5. After enabling operands, the WAO operator will reconcile the operand's runtime manifests
-6. It will create the Deployment, Service, ConfigMaps, and Webhooks of the operand.
-    - Example: [internal/operands/manifests/nhc/objects.yaml](internal/operands/manifests/nhc/objects.yaml)
-    - Example: [internal/operands/manifests/snr/objects.yaml](internal/operands/manifests/snr/objects.yaml)
-    - Example: [internal/operands/manifests/sbr/objects.yaml](internal/operands/manifests/sbrobjects.yaml)
+6. It will create the Deployment, Service, and ConfigMaps for the operand.
+    - Example: [internal/operands/manifests/nhc/objects.yaml](../internal/operands/manifests/nhc/objects.yaml)
+    - Example: [internal/operands/manifests/snr/objects.yaml](../internal/operands/manifests/snr/objects.yaml)
+    - Example: [internal/operands/manifests/sbr/objects.yaml](../internal/operands/manifests/sbr/objects.yaml)
 
 
 ## Why the design uses these boundaries
@@ -90,26 +90,20 @@ with phase `DisableIncomplete`.
 #### What Enabled and Disabled mean
 
 **Enabled** (`enabled: true`) applies the component's operand objects with server-side apply: the
-manager Deployment, Services, ConfigMaps and webhook configurations, rendered from the
+manager Deployment, Services, and ConfigMaps, rendered from the
 copied upstream configuration (the `objects.yaml` embedded in the binary) with the selected
 image references substituted. The operand ServiceAccounts, Roles and bindings are not part of
 this: OLM creates them from the WAO CSV at install, and they exist whether or not the
 component is Enabled. The phase becomes
-`Available` once the managers are ready and, for NHC, SNR, FAR and NMO, the
-service-ca CA bundles are injected into the webhooks.
+`Available` once the managers are ready.
 
 **Disabled** (`enabled: false`, the default for every component) means WAO has not created, or has
 removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:
 
 - Installing WAO creates no remediation policy, remediation request, native config,
-  node agent, operand Deployment or webhook configuration. The CRDs are installed
-  regardless, because the CSV owns them (D8).
-- Disabling removes the component's webhook configurations along with the manager. A `Fail` webhook without a backend would block even deleting the component's objects, and WAO never switches a webhook to `Ignore`. While a component is disabled its objects are not validated.
-  FAR, NHC, NMO and SNR are the exceptions: the WAO manager serves their admission in each state. See [FAR admission webhooks in WAO](docs/far-webhooks.md), [NHC admission webhooks in WAO](docs/nhc-webhooks.md), [NMO admission webhook in WAO](docs/nmo-webhooks.md) and [SNR admission webhooks in WAO](docs/snr-webhooks.md).
-  A `SelfNodeRemediationConfig` that is created while SNR is disabled is validated, but no agent starts until SNR is enabled.
-  A `NodeMaintenance` that is created while NMO is disabled is validated, but no controller acts on it until NMO is enabled.
-  A `NodeHealthCheck` whose status shows a remediation stays protected while NHC is disabled; the NHC document gives the procedure.
-- Disable is **manager-level**. It removes the component manager and webhooks,
+  node agent, operand Deployment. The CRDs are installed
+  regardless, because the CSV owns them.
+- Disable is **manager-level**. It removes the component manager,
   and for SNR and SBR also deletes their agent DaemonSets. WAO waits for the
   manager Deployment and its pods to disappear before deleting agent DaemonSets,
   then waits for their pods to terminate. These stages report `Progressing` and
@@ -159,8 +153,8 @@ spec:
 WAO copies each operand's `config/` tree and applies its own Kustomize overlays.
 Refreshing the copy leaves WAO's adjustments intact. WAO is following a pattern seen in how [OADP updates operand configuration](https://github.com/openshift/oadp-operator/blob/oadp-dev/Makefile).
 
-- See WAO's [docs/operand-config-overlays.md](docs/operand-config-overlays.md) for background information of what/why we are doing this.
-- See WAO's [docs/updating-operand-manifests.md](docs/updating-operand-manifests.md) for guidance of how to update an operand.
+- See WAO's [docs/operand-config-overlays.md](operand-config-overlays.md) for background information of what/why we are doing this.
+- See WAO's [docs/updating-operand-manifests.md](updating-operand-manifests.md) for guidance of how to update an operand.
 
 Below is additional context to help share information. 
 

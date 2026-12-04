@@ -70,7 +70,7 @@ checks the effective values when the component is enabled.
 | Phase | Meaning |
 | --- | --- |
 | `Disabled` | The component is disabled, and WAO found no retained resources that it tracks. Templates, Secrets and other objects that the component created can still exist. See [Clean up resources that remain after disabling a component](../configuring.md#clean-up-resources-that-remain-after-disabling-a-component). |
-| `Progressing` | The component manager is starting. For Self Node Remediation and Storage-Based Remediation, also while the manager and node agents are stopping after a disable. |
+| `Progressing` | The component manager is starting, or its Deployments are ready but WAO is not yet serving the component's admission webhooks (Node Health Check, Self Node Remediation, Fence Agents Remediation and Node Maintenance; see `admissionReady`). For Self Node Remediation and Storage-Based Remediation, also while the manager and node agents are stopping after a disable. |
 | `Available` | The component is enabled, its Deployments are ready, and its admission webhooks are served where applicable. |
 | `Degraded` | WAO could not reconcile the component. The `message` gives the reason, for example invalid resource settings or an existing object that WAO did not create. |
 | `DisableIncomplete` | The component is disabled, but resources that it created remain. They are listed in `retainedResources`. |
