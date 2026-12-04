@@ -9,6 +9,11 @@ configuration.
 > [medik8s/.github PR #77](https://github.com/medik8s/.github/pull/77) and the
 > [medik8s-cli upgrade scripts](https://github.com/medik8s/medik8s-cli/tree/main/scripts/poc).
 > Keep the three aligned when one changes.
+>
+> This procedure currently differs from both in one way: it pauses new
+> remediations before the CRs are deleted and resumes them after the restore.
+> [WAO issue #88](https://github.com/medik8s/workload-availability-operator/issues/88)
+> tracks aligning the plan of record and the scripts.
 
 <!-- module: concept -->
 ## About upgrading to the Workload Availability Operator
@@ -19,13 +24,14 @@ OLM cannot install WAO while the separate operators are installed.
 
 The upgrade works as follows:
 
-1. You confirm that no remediation or node maintenance is in progress.
+1. You confirm that no remediation or node maintenance is in progress, then
+   pause new remediations.
 2. You back up the custom resources (CRs) of the six operators and record which
    operators are installed.
 3. You delete the CRs while the separate operators are still running, then
    remove the operators. The CRDs stay on the cluster.
-4. You install WAO, enable the components that match the removed operators and
-   restore the CRs from the backup.
+4. You install WAO, enable the components that match the removed operators,
+   restore the CRs from the backup and resume remediation.
 
 What is preserved:
 
@@ -42,8 +48,9 @@ What is not preserved:
 - The OLM history of the separate operators.
 
 > **WARNING:** This procedure deletes operators and CRs. From the moment you
-> delete the CRs until you restore them, no automatic remediation runs on the
-> cluster. Perform the upgrade during a maintenance window.
+> pause remediation until you resume it after the restore, no automatic
+> remediation starts on the cluster. Perform the upgrade during a maintenance
+> window.
 
 The separate operators map to WAO components as follows:
 
@@ -95,7 +102,7 @@ in progress.
 
 ### Before you begin
 
-- Install the OpenShift CLI (`oc`).
+- Install the OpenShift CLI (`oc`) and `jq`.
 - Log in as a user with `cluster-admin` privileges.
 - Schedule a maintenance window.
 
@@ -157,14 +164,82 @@ in progress.
    > is deleted while it is in progress can leave a node cordoned, tainted or only
    > partly recovered.
 
+5. Pause every `NodeHealthCheck`, so that Node Health Check starts no new
+   remediation. The command adds the pause request `upgrade-to-wao` and keeps
+   any pause requests that already exist:
+
+   ```terminal
+   $ if nhcs=$(oc get nodehealthcheck -o name); then
+       while read -r nhc; do
+         [ -n "$nhc" ] || continue
+         pauses=$(oc get "$nhc" -o json \
+           | jq -c '(.spec.pauseRequests // []) + ["upgrade-to-wao"] | unique') &&
+         oc patch "$nhc" --type merge -p "{\"spec\":{\"pauseRequests\":$pauses}}" || {
+           echo "Pausing $nhc failed. Stop, fix the error and run this step again."
+           break
+         }
+       done <<< "$nhcs"
+     else
+       echo "Cannot list NodeHealthCheck resources. Stop and run this step again."
+     fi
+   ```
+
+   If NHC is not installed, `oc` reports that the resource type does not
+   exist. Skip this step in that case.
+
+   Confirm that each `NodeHealthCheck` shows phase `Paused`:
+
+   ```terminal
+   $ oc get nodehealthcheck \
+       -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,PAUSE:.spec.pauseRequests
+   ```
+
+6. Pause every `MachineHealthCheck` that uses an external remediation template,
+   such as a `SelfNodeRemediationTemplate`. Pausing NHC does not stop these
+   machine health checks from creating remediation requests. Machine health
+   checks without a remediation template do not create medik8s requests; leave
+   them running. The command marks each paused machine health check with the
+   value `upgrade-to-wao`, and it skips machine health checks that are already
+   paused:
+
+   ```terminal
+   $ if mhcs=$(oc get machinehealthchecks.machine.openshift.io -A -o json) &&
+        targets=$(jq -r '.items[] | select(.spec.remediationTemplate != null)
+          | select(.metadata.annotations["cluster.x-k8s.io/paused"] == null)
+          | "\(.metadata.namespace) \(.metadata.name)"' <<< "$mhcs"); then
+       [ -n "$targets" ] || echo "No machine health check to pause."
+       while read -r ns name; do
+         [ -n "$name" ] || continue
+         oc annotate machinehealthchecks.machine.openshift.io "$name" -n "$ns" \
+           cluster.x-k8s.io/paused=upgrade-to-wao || {
+           echo "Pausing $ns/$name failed. Stop, fix the error and run this step again."
+           break
+         }
+       done <<< "$targets"
+     else
+       echo "Cannot list machine health checks. Stop and run this step again."
+     fi
+   ```
+
+   If the cluster has no Machine API, `oc` reports that the resource type does
+   not exist. Skip this step in that case.
+
+7. Run the check from step 4 again. Continue only if it prints
+   `No resources found` or `No request CRDs exist`.
+
+   If a request exists, a remediation started before the pause took effect. A
+   paused health check does not delete the request of a node that has
+   recovered, so the request does not go away while the health checks are
+   paused. Resume remediation with the commands in step 5 of
+   [Restore and verify the configuration](#restore-and-verify-the-configuration),
+   wait until no request exists, and repeat this procedure from step 4.
+
 ### Result
 
 - You have a record of the installed operators and CRs.
 - No remediation or node maintenance request exists.
-
-<!-- TODO(10.3): PR #77 does not pause NHC. Consider adding an optional
-     spec.pauseRequests step, or re-running the check immediately before the CRs
-     are deleted, because a new remediation can start in between. -->
+- Each `NodeHealthCheck`, and each `MachineHealthCheck` that uses an external
+  remediation template, is paused.
 
 <!-- module: procedure -->
 ## Back up the configuration
@@ -271,6 +346,8 @@ the operators remove their own finalizers.
 ### Before you begin
 
 - Complete [Back up the configuration](#back-up-the-configuration).
+- The health checks are paused, as described in
+  [Prepare the cluster](#prepare-the-cluster).
 - Run the remediation and node maintenance check from
   [Prepare the cluster](#prepare-the-cluster) again. Continue only if it
   returns no resources.
@@ -299,6 +376,13 @@ the operators remove their own finalizers.
                   storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
                   machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
            for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
+             case "$crd" in
+               selfnoderemediations.*|fenceagentsremediations.*|\
+               machinedeletionremediations.*|storagebasedremediations.*|\
+               nodemaintenances.*)
+                 continue
+                 ;;
+             esac
              oc delete "$crd" --all -A || {
                echo "Deleting $crd failed. Stopped; fix the error and run this step again."
                break 2
@@ -314,19 +398,19 @@ the operators remove their own finalizers.
    webhook rejects deleting a `NodeHealthCheck` whose status shows a
    remediation; stopping there keeps the remediation requests in place.
 
-   > **WARNING:** Node Health Check keeps running until its `NodeHealthCheck`
-   > resources are deleted, which the loop does first. A machine health check
-   > that uses Self Node Remediation can create requests at any time. If a node
-   > becomes unhealthy between the check and the deletion, its new request can be
-   > deleted while it is in progress. Run this step only when the cluster is
-   > healthy, and do not create `NodeMaintenance` resources during the upgrade.
+   The command never deletes remediation or node maintenance requests. Because
+   the health checks are paused, no new remediation request is created between
+   the check and the deletion. Do not create `NodeMaintenance` resources during
+   the upgrade.
 
-   <!-- TODO(#88): replace the re-check with pausing NHC before the check and
-        unpausing after the restore, once the plan of record (medik8s/.github#77)
-        and the medik8s-cli scripts adopt it. -->
+   <!-- TODO(#88): align medik8s/.github#77 and the medik8s-cli scripts with the
+        pause, re-check and resume steps, and with skipping requests here. -->
 
    Then confirm that none remain by running the record command from
-   [Prepare the cluster](#prepare-the-cluster).
+   [Prepare the cluster](#prepare-the-cluster). If the output lists a request,
+   it was created after the check. Do not continue until it is finished and
+   removed. For a `NodeMaintenance`, delete it while NMO still runs, so that NMO
+   returns the node to service.
 
    Deleting the `SelfNodeRemediationConfig` stops the SNR node agents. Deleting
    the `StorageBasedRemediationConfig` stops the SBR node agents.
@@ -335,10 +419,14 @@ the operators remove their own finalizers.
    `self-node-remediation-ds` daemon set, to be removed by garbage collection:
 
    ```terminal
-   $ oc get daemonset -A | grep -E 'self-node-remediation|sbr-agent'
+   $ if ds=$(oc get daemonset -A -o name); then
+       grep -E 'self-node-remediation|sbr-agent' <<< "$ds" || echo "No agent daemon set remains."
+     else
+       echo "Cannot list daemon sets. Run this check again."
+     fi
    ```
 
-   Wait until the command returns nothing.
+   Wait until the command prints `No agent daemon set remains`.
 
 3. Remove each operator's `Subscription` and `ClusterServiceVersion` (CSV):
 
@@ -351,16 +439,26 @@ the operators remove their own finalizers.
 
    Do not delete the CRDs, `OperatorGroup` resources or namespaces.
 
-4. Confirm that deleting the CSVs left the CRDs in place. For each shared CRD,
-   check that it has no owner reference to a CSV:
+4. Confirm that deleting the CSVs left the CRDs in place. Check that no shared
+   CRD has an owner reference to a CSV:
 
    ```terminal
-   $ oc get crd selfnoderemediations.self-node-remediation.medik8s.io \
-       -o jsonpath='{.metadata.ownerReferences}{"\n"}'
+   $ if crds=$(oc get crd -o json) &&
+        owned=$(jq -r '.items[] | select(.spec.group | endswith("medik8s.io"))
+          | select(any(.metadata.ownerReferences[]?; .kind == "ClusterServiceVersion"))
+          | .metadata.name' <<< "$crds"); then
+       if [ -n "$owned" ]; then
+         printf '%s\n' "$owned"
+       else
+         echo "No shared CRD has a CSV owner reference."
+       fi
+     else
+       echo "Cannot check the CRD owner references. Stop and rerun this check."
+     fi
    ```
 
-   Empty output means that the CRD is not deleted with a CSV. If the output
-   lists an owner of kind `ClusterServiceVersion`, remove the owner reference:
+   If the command lists CRDs, a CSV still owns them. Remove the owner reference
+   from each listed CRD:
 
    ```terminal
    $ oc patch crd <crd_name> --type=json -p '[{"op":"remove","path":"/metadata/ownerReferences"}]'
@@ -369,13 +467,25 @@ the operators remove their own finalizers.
 5. Confirm that no CSV still claims the shared CRDs:
 
    ```terminal
-   $ oc get csv -A -o json \
-       | jq -r '.items[] | select(.status.reason != "Copied")
-                | .metadata.namespace as $ns | .metadata.name as $csv
-                | (.spec.customresourcedefinitions.owned // [])[]
-                | "\($ns)/\($csv) owns \(.name)"' \
-       | grep medik8s.io || echo "no CSV owns the shared CRDs"
+   $ if csvs=$(oc get csv -A -o json) &&
+        owners=$(jq -r '
+          .items[] | select(.status.reason != "Copied")
+          | .metadata.namespace as $ns | .metadata.name as $csv
+          | (.spec.customresourcedefinitions.owned // [])[]
+          | select(.name | endswith(".medik8s.io"))
+          | "\($ns)/\($csv) owns \(.name)"
+        ' <<< "$csvs"); then
+       if [ -n "$owners" ]; then
+         printf '%s\n' "$owners"
+       else
+         echo "No CSV owns the shared CRDs."
+       fi
+     else
+       echo "Cannot verify CRD ownership. Stop and rerun this check." >&2
+     fi
    ```
+
+   Continue only if the command prints `No CSV owns the shared CRDs`.
 
 6. Record the versions stored for each CRD. WAO must still serve every one of
    them:
@@ -545,6 +655,63 @@ Restore the backed-up CRs and confirm that remediation works as before.
    requests. They describe work that was in progress and must not be created
    again.
 
+   You took the backup after pausing, so the restored `NodeHealthCheck`
+   resources keep the `upgrade-to-wao` pause request. WAO starts no
+   remediation until you resume it in the next step.
+
+5. Resume remediation. Remove the `upgrade-to-wao` pause request from each
+   `NodeHealthCheck`, and keep any other pause requests:
+
+   ```terminal
+   $ if nhcs=$(oc get nodehealthcheck -o name); then
+       while read -r nhc; do
+         [ -n "$nhc" ] || continue
+         pauses=$(oc get "$nhc" -o json \
+           | jq -c '[(.spec.pauseRequests // [])[] | select(. != "upgrade-to-wao")]') &&
+         oc patch "$nhc" --type merge -p "{\"spec\":{\"pauseRequests\":$pauses}}" || {
+           echo "Resuming $nhc failed. Stop, fix the error and run this step again."
+           break
+         }
+       done <<< "$nhcs"
+     else
+       echo "Cannot list NodeHealthCheck resources. Stop and run this step again."
+     fi
+   ```
+
+   If NHC is not installed, `oc` reports that the resource type does not
+   exist. Skip this command in that case.
+
+   Then remove the pause annotation from the machine health checks that you
+   paused. The command changes only machine health checks marked
+   `upgrade-to-wao`:
+
+   ```terminal
+   $ if mhcs=$(oc get machinehealthchecks.machine.openshift.io -A -o json) &&
+        targets=$(jq -r '.items[]
+          | select(.metadata.annotations["cluster.x-k8s.io/paused"] == "upgrade-to-wao")
+          | "\(.metadata.namespace) \(.metadata.name)"' <<< "$mhcs"); then
+       [ -n "$targets" ] || echo "No machine health check to resume."
+       while read -r ns name; do
+         [ -n "$name" ] || continue
+         oc annotate machinehealthchecks.machine.openshift.io "$name" -n "$ns" \
+           cluster.x-k8s.io/paused- || {
+           echo "Resuming $ns/$name failed. Stop, fix the error and run this step again."
+           break
+         }
+       done <<< "$targets"
+     else
+       echo "Cannot list machine health checks. Stop and run this step again."
+     fi
+   ```
+
+   Confirm that no `NodeHealthCheck` shows phase `Paused`, unless it had a pause
+   request before the upgrade:
+
+   ```terminal
+   $ oc get nodehealthcheck \
+       -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,PAUSE:.spec.pauseRequests
+   ```
+
 ### Result
 
 1. Check WAO and the restored CRs:
@@ -576,6 +743,12 @@ You can return to the separate operators by reversing the procedure.
   and restore the CRs from the backup to their original namespaces.
 - **After WAO has reconciled the restored CRs or created remediation
   resources**, rollback is no longer predictable and needs a manual review.
+
+The backup was taken after pausing. After a rollback, resume remediation with
+the commands in step 5 of
+[Restore and verify the configuration](#restore-and-verify-the-configuration).
+If you stop the upgrade before you remove the separate operators, run the same
+commands to resume remediation.
 
 <!-- TODO(D4): state the supported rollback window and add the step-by-step
      procedure, based on medik8s-cli scripts/poc/rollback-to-medik8s.sh:
