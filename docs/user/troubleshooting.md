@@ -423,18 +423,23 @@ Resolution
      If the patch fails with `failed calling webhook`, a WAO admission webhook
      registration remains, but nothing serves it. This can happen when the WAO
      cluster service version still exists but its manager cannot run. List the
-     registrations:
+     registrations that OLM created for this namespace, with the cluster service
+     version that owns each one:
 
      ```terminal
      $ oc get validatingwebhookconfiguration,mutatingwebhookconfiguration \
-         -l olm.owner.namespace=openshift-workload-availability
+         -l olm.owner.namespace=openshift-workload-availability -L olm.owner
      ```
 
-     Delete them only if the WAO manager is gone, then repeat the patch:
+     The `OLM.OWNER` column shows the owner, for example
+     `workload-availability-operator.v5.1.0`. Use the name from this column; the
+     cluster service version itself might already be deleted. Delete only the
+     registrations that WAO owns, and only if the WAO manager is gone. Leave the
+     registrations of any other operator. Then repeat the patch:
 
      ```terminal
      $ oc delete validatingwebhookconfiguration,mutatingwebhookconfiguration \
-         -l olm.owner.namespace=openshift-workload-availability
+         -l olm.owner=<wao_csv_name>,olm.owner.namespace=openshift-workload-availability
      ```
 
   5. Check that the namespace is gone, then remove any cordon or taint that the

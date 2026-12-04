@@ -94,7 +94,8 @@ copied upstream configuration (the `objects.yaml` embedded in the binary) with t
 image references substituted. The operand ServiceAccounts, Roles and bindings are not part of
 this: OLM creates them from the WAO CSV at install, and they exist whether or not the
 component is Enabled. The phase becomes
-`Available` once the managers are ready.
+`Available` once the managers are ready and, for NHC, SNR, FAR and NMO, the WAO
+manager is serving their admission webhooks.
 
 **Disabled** (`enabled: false`, the default for every component) means WAO has not created, or has
 removed, the operand objects it renders (not the OLM-owned RBAC). Specifically:

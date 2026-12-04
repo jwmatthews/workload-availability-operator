@@ -125,7 +125,7 @@ in progress.
        echo "== $g =="
        for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
          echo "-- $crd"
-         oc get "$crd" -A 2>/dev/null
+         oc get "$crd" -A
        done
      done
    ```
@@ -135,15 +135,23 @@ in progress.
    find the request kinds that exist:
 
    ```terminal
-   $ kinds=$(oc get crd -o name \
-       | grep -E '/(selfnoderemediations|fenceagentsremediations|machinedeletionremediations|storagebasedremediations|nodemaintenances)\.' \
-       | cut -d/ -f2 | paste -sd, -)
-   $ echo "$kinds"
-   $ oc get "$kinds" -A
+   $ if crds=$(oc get crd -o name); then
+       kinds=$(printf '%s\n' "$crds" \
+         | grep -E '/(selfnoderemediations|fenceagentsremediations|machinedeletionremediations|storagebasedremediations|nodemaintenances)\.' \
+         | cut -d/ -f2 | paste -sd, -)
+       if [ -z "$kinds" ]; then
+         echo "No request CRDs exist, so no request can be in progress."
+       else
+         oc get "$kinds" -A
+       fi
+     else
+       echo "Cannot list CRDs. Fix the error and run the check again."
+     fi
    ```
 
-   Wait until the last command returns `No resources found`. If `echo` prints
-   nothing, none of the request CRDs exist and no request can be in progress.
+   Wait until the command prints `No resources found` or
+   `No request CRDs exist`. Any other output means that requests exist or the
+   check failed.
 
    > **IMPORTANT:** Do not delete these requests to continue. A remediation that
    > is deleted while it is in progress can leave a node cordoned, tainted or only
@@ -291,14 +299,20 @@ the operators remove their own finalizers.
                   storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
                   machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
            for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
-             oc delete "$crd" --all -A
+             oc delete "$crd" --all -A || {
+               echo "Deleting $crd failed. Stopped; fix the error and run this step again."
+               break 2
+             }
            done
          done
        fi
      fi
    ```
 
-   The command deletes nothing if it cannot list the CRDs or the requests.
+   The command deletes nothing if it cannot list the CRDs or the requests, and
+   it stops at the first deletion that fails. For example, the Node Health Check
+   webhook rejects deleting a `NodeHealthCheck` whose status shows a
+   remediation; stopping there keeps the remediation requests in place.
 
    > **WARNING:** Node Health Check keeps running until its `NodeHealthCheck`
    > resources are deleted, which the loop does first. A machine health check
