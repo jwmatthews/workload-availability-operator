@@ -20,7 +20,7 @@ set -euo pipefail
 
 NS=openshift-workload-availability
 PKG=workload-availability-operator
-OPERATOR_GROUP=workload-availability
+OPERATOR_GROUP=workload-availability-operator-group
 CATALOG_SOURCE=wao-poc-catalog
 MARKETPLACE_NS=openshift-marketplace
 # Namespace the medik8s operators (NHC, NMO, SNR) create for node leases.

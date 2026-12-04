@@ -19,6 +19,30 @@ if ! oc whoami; then
 fi
 echo "Using cluster: $(oc whoami --show-server)"
 
+NS=openshift-workload-availability
+
+# OLM installs nothing in a namespace with more than one OperatorGroup, and the Subscription shows
+# no error when that happens. Check before the long build: reuse a single existing OperatorGroup
+# (for example from the documented CLI install or the separate RHWA 5.8 operators), and create the
+# one in config/catalog/subscription.yaml only when the namespace has none.
+existing_ogs=$(oc get operatorgroup -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+og_count=$(printf '%s' "$existing_ogs" | grep -c . || true)
+if [ "$og_count" -gt 1 ]; then
+  echo "ERROR: namespace $NS has $og_count OperatorGroups; OLM installs nothing until only one remains:" >&2
+  printf '  %s\n' $existing_ogs >&2
+  exit 1
+fi
+if [ "$og_count" -eq 1 ]; then
+  # WAO supports only the AllNamespaces install mode: no targetNamespaces and no selector.
+  og_scope=$(oc get operatorgroup "$existing_ogs" -n "$NS" -o jsonpath='{.spec.targetNamespaces}{.spec.selector}')
+  if [ -n "$og_scope" ]; then
+    echo "ERROR: OperatorGroup $NS/$existing_ogs targets specific namespaces ($og_scope);" \
+      "WAO supports only AllNamespaces. Remove spec.targetNamespaces and spec.selector, or delete it." >&2
+    exit 1
+  fi
+  echo "Reusing existing OperatorGroup $NS/$existing_ogs"
+fi
+
 make docker-build
 make docker-push
 
@@ -49,10 +73,14 @@ until oc -n openshift-marketplace get packagemanifest workload-availability-oper
   sleep 5
 done
 
-# Namespace, OperatorGroup and Subscription (installPlanApproval: Automatic)
-oc apply -f config/catalog/subscription.yaml
+# Namespace, OperatorGroup and Subscription (installPlanApproval: Automatic). Leave the
+# OperatorGroup out when the namespace already had one (checked before the build).
+if [ "$og_count" -eq 1 ]; then
+  bin/yq 'select(.kind != "OperatorGroup")' config/catalog/subscription.yaml | oc apply -f -
+else
+  oc apply -f config/catalog/subscription.yaml
+fi
 
-NS=openshift-workload-availability
 echo "Waiting for OLM to install the operator..."
 oc -n "$NS" wait subscription/workload-availability-operator \
   --for=jsonpath='{.status.state}'=AtLatestKnown --timeout=10m

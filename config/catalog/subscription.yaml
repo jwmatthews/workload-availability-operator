@@ -6,10 +6,13 @@ metadata:
   annotations:
     openshift.io/node-selector: ""
 ---
+# Same name as the documented CLI install and the RHWA 5.8 docs. OLM installs nothing in a namespace
+# with more than one OperatorGroup; matching the name makes re-applying this file update an existing
+# OperatorGroup instead of adding a second one.
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
 metadata:
-  name: workload-availability
+  name: workload-availability-operator-group
   namespace: openshift-workload-availability
 spec: {}
 ---
