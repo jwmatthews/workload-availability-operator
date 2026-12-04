@@ -62,15 +62,15 @@ checks the effective values when the component is enabled.
 | `phase` | See [Component phases](#component-phases). |
 | `deployments[]` | Each manager Deployment, with `name`, `ready`, `readyReplicas` and `desiredReplicas`. |
 | `admissionReady` | For Node Health Check, Self Node Remediation, Fence Agents Remediation and Node Maintenance: whether WAO serves their admission webhooks. Not set for other components. |
-| `retainedResources[]` | Resources that outlive a disable: agent daemon sets and their configuration resources, and resources that the stopped manager would have reconciled, such as an active `NodeMaintenance`. |
+| `retainedResources[]` | Resources of a disabled component that WAO tracks and that still exist: configuration resources that own node agents (`SelfNodeRemediationConfig`, `StorageBasedRemediationConfig`), and requests that the stopped manager would have reconciled, such as an active `NodeMaintenance`. WAO deletes the SNR and SBR agent daemon sets during a disable; a daemon set appears here only if one owned by such a configuration still exists. Templates and Secrets are not tracked. |
 | `message` | Details about the current phase or error. |
 
 ### Component phases
 
 | Phase | Meaning |
 | --- | --- |
-| `Disabled` | The component is disabled and nothing that it created remains. |
-| `Progressing` | The component manager is starting, or the manager and agents are stopping. |
+| `Disabled` | The component is disabled, and WAO found no retained resources that it tracks. Templates, Secrets and other objects that the component created can still exist. See [Clean up resources that remain after disabling a component](../configuring.md#clean-up-resources-that-remain-after-disabling-a-component). |
+| `Progressing` | The component manager is starting. For Self Node Remediation and Storage-Based Remediation, also while the manager and node agents are stopping after a disable. |
 | `Available` | The component is enabled, its Deployments are ready, and its admission webhooks are served where applicable. |
 | `Degraded` | WAO could not reconcile the component. The `message` gives the reason, for example invalid resource settings or an existing object that WAO did not create. |
 | `DisableIncomplete` | The component is disabled, but resources that it created remain. They are listed in `retainedResources`. |

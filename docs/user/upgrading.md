@@ -263,23 +263,37 @@ the operators remove their own finalizers.
 
 ### Procedure
 
-1. Delete every CR of the six API groups. For example:
+1. Delete every CR of the six API groups. Run the remediation and node
+   maintenance check again immediately before the deletion, so that no request
+   is deleted while it is in progress. The following command checks first and
+   deletes only if no request exists:
 
    ```terminal
-   $ oc delete nodehealthcheck --all
-   ```
-
-   Repeat for each kind in the six API groups, or delete every kind at once:
-
-   ```terminal
-   $ for g in remediation.medik8s.io self-node-remediation.medik8s.io \
-              storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
-              machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
-       for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
-         oc delete "$crd" --all -A
+   $ requests=$(oc get selfnoderemediation,fenceagentsremediation,machinedeletionremediation,storagebasedremediation -A -o name; \
+                oc get nodemaintenance -o name)
+   $ if [ -n "$requests" ]; then
+       echo "Requests in progress, wait and run this step again:"; echo "$requests"
+     else
+       for g in remediation.medik8s.io self-node-remediation.medik8s.io \
+                storage-based-remediation.medik8s.io fence-agents-remediation.medik8s.io \
+                machine-deletion-remediation.medik8s.io nodemaintenance.medik8s.io; do
+         for crd in $(oc get crd -o jsonpath="{range .items[?(@.spec.group=='$g')]}{.metadata.name}{' '}{end}"); do
+           oc delete "$crd" --all -A
+         done
        done
-     done
+     fi
    ```
+
+   > **WARNING:** Node Health Check keeps running until its `NodeHealthCheck`
+   > resources are deleted, which the loop does first. A machine health check
+   > that uses Self Node Remediation can create requests at any time. If a node
+   > becomes unhealthy between the check and the deletion, its new request can be
+   > deleted while it is in progress. Run this step only when the cluster is
+   > healthy, and do not create `NodeMaintenance` resources during the upgrade.
+
+   <!-- TODO(#88): replace the re-check with pausing NHC before the check and
+        unpausing after the restore, once the plan of record (medik8s/.github#77)
+        and the medik8s-cli scripts adopt it. -->
 
    Then confirm that none remain by running the record command from
    [Prepare the cluster](#prepare-the-cluster).
@@ -363,10 +377,22 @@ changes:
 
 - Skip the prerequisite check for separate operators, because you have just
   removed them.
-- If you use the CLI procedure, skip the `Namespace` and `OperatorGroup` steps:
-  both already exist from the separate operators. Keep the existing
-  OperatorGroup. A second OperatorGroup in the namespace blocks the
-  installation.
+- If you use the CLI procedure, check whether the namespace and an
+  OperatorGroup in it exist:
+
+  ```terminal
+  $ oc get namespace openshift-workload-availability
+  $ oc get operatorgroup -n openshift-workload-availability
+  ```
+
+  - If the separate operators were installed in
+    `openshift-workload-availability`, both exist. Skip the `Namespace` and
+    `OperatorGroup` steps, and keep the existing OperatorGroup. A second
+    OperatorGroup in the namespace blocks the installation.
+  - If the namespace does not exist, run both steps.
+  - If the namespace exists but the second command prints
+    `No resources found`, skip the `Namespace` step and run the `OperatorGroup`
+    step.
 - Do not enable components yet.
 
 After installation, check that every version recorded in step 6 of
@@ -430,7 +456,29 @@ Restore the backed-up CRs and confirm that remediation works as before.
 
 ### Procedure
 
-1. Check each backed-up file against the installed CRDs without changing the
+1. If the separate operators ran in a namespace other than
+   `openshift-workload-availability`, change the namespace of the backed-up
+   namespaced CRs. Keep `openshift-machine-api` for the templates that machine
+   health checks use. For files created with option 2, which contain a list, run
+   the following command for each file:
+
+   ```terminal
+   $ yq -i '(.items[] | select(.metadata.namespace != null and .metadata.namespace != "openshift-machine-api")
+       | .metadata.namespace) = "openshift-workload-availability"' medik8s-backup/<file>.yaml
+   ```
+
+   For must-gather files, which contain one object each, use:
+
+   ```terminal
+   $ yq -i 'with(select(.metadata.namespace != null and .metadata.namespace != "openshift-machine-api");
+       .metadata.namespace = "openshift-workload-availability")' <file>.yaml
+   ```
+
+   `oc apply -n openshift-workload-availability` rejects an object whose
+   `metadata.namespace` is different, so this step is required before the dry
+   run.
+
+2. Check each backed-up file against the installed CRDs without changing the
    cluster:
 
    ```terminal
@@ -443,12 +491,11 @@ Restore the backed-up CRs and confirm that remediation works as before.
    The dry run checks fields and admission rules. It does not check that the
    templates a `NodeHealthCheck` refers to exist.
 
-2. Apply the template and configuration CRs first. Apply namespaced CRs to
-   `openshift-workload-availability`, except the templates that machine health
-   checks use in `openshift-machine-api`:
+3. Apply the template and configuration CRs first. Each object is restored to
+   the namespace in its `metadata.namespace`:
 
    ```terminal
-   $ oc apply -n openshift-workload-availability -f medik8s-backup/<template_or_config>.yaml
+   $ oc apply -f medik8s-backup/<template_or_config>.yaml
    ```
 
    For objects that SNR has already created again, such as
@@ -456,7 +503,7 @@ Restore the backed-up CRs and confirm that remediation works as before.
    `kubectl.kubernetes.io/last-applied-configuration` annotation is missing and
    reports `configured`. The warning is harmless.
 
-3. Apply the `NodeHealthCheck` CRs last, so that their template references
+4. Apply the `NodeHealthCheck` CRs last, so that their template references
    resolve:
 
    ```terminal

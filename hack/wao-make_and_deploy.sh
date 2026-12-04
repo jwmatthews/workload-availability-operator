@@ -25,7 +25,8 @@ NS=openshift-workload-availability
 # no error when that happens. Check before the long build: reuse a single existing OperatorGroup
 # (for example from the documented CLI install or the separate RHWA 5.8 operators), and create the
 # one in config/catalog/subscription.yaml only when the namespace has none.
-existing_ogs=$(oc get operatorgroup -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+# A missing namespace returns an empty list; any other error (login, RBAC, API) stops the script.
+existing_ogs=$(oc get operatorgroup -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
 og_count=$(printf '%s' "$existing_ogs" | grep -c . || true)
 if [ "$og_count" -gt 1 ]; then
   echo "ERROR: namespace $NS has $og_count OperatorGroups; OLM installs nothing until only one remains:" >&2

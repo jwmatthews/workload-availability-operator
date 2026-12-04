@@ -139,6 +139,19 @@ order carefully:
     WAO again, you can keep them; a later installation reuses them. Do not create
     a second OperatorGroup in the same namespace.
 
+    > **WARNING:** Deleting the namespace deletes everything in it, including
+    > templates, configurations and Secrets that you kept in step 1, such as
+    > fence agent credentials. If you plan to reinstall WAO or the separate
+    > operators with your configuration, keep the namespace, or back up those
+    > objects first.
+
+    Before you delete them, confirm that no other operator uses the namespace or
+    its OperatorGroup. The following command must return no Subscriptions:
+
+    ```terminal
+    $ oc get subscriptions.operators.coreos.com -n openshift-workload-availability
+    ```
+
     ```terminal
     $ oc delete operatorgroup --all -n openshift-workload-availability
     $ oc delete namespace openshift-workload-availability
@@ -186,9 +199,14 @@ order carefully:
 ### Before you begin
 
 - Log in as a user with `cluster-admin` privileges.
-- Complete steps 1 and 2 of the CLI procedure, or the equivalent in the
-  **Workload Availability Config** tab: set every component's **Enabled** switch
-  to off and wait for each component to show `Disabled` or `DisableIncomplete`.
+- Complete steps 1 to 4 of the CLI procedure:
+  - Disable every component, for example with the **Enabled** switches in the
+    **Workload Availability Config** tab, and wait for each component to show
+    `Disabled` or `DisableIncomplete`.
+  - Delete `WorkloadAvailabilityConfig/cluster` while WAO is still running, so
+    that its finalizer can complete. If you uninstall WAO first, nothing
+    processes that finalizer.
+  - Record the name of the WAO CSV for step 7.
 
 ### Procedure
 
@@ -198,9 +216,7 @@ order carefully:
 3. Leave **Delete all operand instances for this operator** cleared unless you
    want to delete the CRs of all six components.
 4. Click **Uninstall**.
-5. Complete steps 6 to 11 of the CLI procedure. Before you uninstall, record the
-   CSV name for step 7 from **Installed Operators**, or run step 4 of the CLI
-   procedure.
+5. Complete steps 6 to 11 of the CLI procedure.
 
 ### Result
 

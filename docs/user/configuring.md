@@ -72,12 +72,16 @@ You can enable or disable a component at any time by editing
 
   | Component | Command |
   | --- | --- |
-  | Node Health Check | `oc get nodehealthcheck -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}'` (no policy may show `Remediating`) |
+  | Node Health Check | `oc get nodehealthcheck -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.unhealthyNodes[*].remediations[*].resource.name}{"\n"}{end}'` (the second column must be empty for every policy) |
   | Self Node Remediation | `oc get selfnoderemediation -A` |
   | Storage-Based Remediation | `oc get storagebasedremediation -A` |
   | Fence Agents Remediation | `oc get fenceagentsremediation -A` |
   | Machine Deletion Remediation | `oc get machinedeletionremediation -A` |
   | Node Maintenance | `oc get nodemaintenance` |
+
+  Check the remediation records of a `NodeHealthCheck`, not only its phase. A
+  policy with a pause request shows `Paused`, and a disabled policy shows
+  `Disabled`, even while a remediation that it started is still in progress.
 
 ### Procedure
 
@@ -107,8 +111,16 @@ $ oc patch workloadavailabilityconfig cluster --type merge \
   ```
 
   - An enabled component shows `Progressing` and then `Available`.
-  - A disabled component shows `Progressing` while its manager and agents stop,
-    then `Disabled`.
+  - A disabled Self Node Remediation or Storage-Based Remediation component
+    shows `Progressing` while its manager and then its node agents stop, then
+    `Disabled`.
+  - Other disabled components change to `Disabled` or `DisableIncomplete`
+    right away. Their manager pods can still be terminating for a short time. To confirm that they are
+    gone, check the pods:
+
+    ```terminal
+    $ oc get pods -n openshift-workload-availability
+    ```
   - A disabled component shows `DisableIncomplete` if configuration resources
     or requests of the component remain. `retainedResources` lists them. See
     [What happens when you disable a component](#what-happens-when-you-disable-a-component).
@@ -127,10 +139,14 @@ When you disable a component, WAO:
 
 1. Deletes the component manager Deployment and the other objects that WAO
    created for it, such as Services and ConfigMaps.
-2. Waits for the manager pods to stop.
-3. For Self Node Remediation and Storage-Based Remediation, deletes the node
-   agent daemon sets and waits for the agent pods to stop. SNR agents are removed
-   from the installation namespace. SBR agents are removed from every namespace.
+2. For Self Node Remediation and Storage-Based Remediation only: waits for the
+   manager pods to stop, then deletes the node agent daemon sets and waits for
+   the agent pods to stop. SNR agents are removed from the installation
+   namespace. SBR agents are removed from every namespace.
+
+For the other components, WAO does not wait for the manager pods. The component
+status can show `Disabled` or `DisableIncomplete` while those pods are still
+terminating.
 
 WAO does not delete:
 

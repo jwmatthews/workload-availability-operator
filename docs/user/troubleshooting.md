@@ -233,7 +233,9 @@ Resolution
 ### A component stays Progressing after you disable it
 
 Issue
-: A disabled component stays in phase `Progressing` with the message
+: A disabled Self Node Remediation or Storage-Based Remediation component (the
+  only components that report `Progressing` during a disable) stays in phase
+  `Progressing` with the message
   `waiting for manager Deployments and pods to terminate before removing agents`
   or `waiting for agent DaemonSets and pods to terminate`.
 
@@ -277,18 +279,6 @@ Resolution
   Deployment exists until you fix the settings. Correct the values in
   `spec.components.<key>.manager.resources`. See
   [Configure component manager resources](configuring.md#configure-component-manager-resources).
-
-### Re-enabled NHC or NMO does not act on a node
-
-Issue
-: After you disable and quickly enable Node Health Check or Node Maintenance
-  again, the manager logs report that a node lease is already held, and the node
-  is not remediated or drained.
-
-Resolution
-: The node lease from the earlier manager has not expired yet.
-  <!-- TODO(Q13): confirm the behavior and the lease duration, and state whether
-       to wait or how to release the lease. -->
 
 <!-- module: reference -->
 ## Admission
@@ -384,12 +374,55 @@ Issue
   it stays in `Terminating`.
 
 Resolution
-: `WorkloadAvailabilityConfig/cluster` or a component resource with a finalizer
-  still exists, and the controller that would remove the finalizer is gone.
-  Uninstall WAO in the documented order instead of deleting the namespace. See
-  [Uninstalling the Workload Availability Operator](uninstalling.md). To recover,
-  reinstall WAO so that its controllers can remove their finalizers, then
-  uninstall it in order.
+: A component resource with a finalizer still exists in the namespace, and the
+  controller that would remove the finalizer is gone. A terminating namespace
+  does not accept new objects, so you cannot reinstall WAO into it to let the
+  controllers finish.
+
+  To prevent this, uninstall WAO in the documented order instead of deleting the
+  namespace. See [Uninstalling the Workload Availability Operator](uninstalling.md).
+
+  To recover, remove the remaining finalizers by hand.
+
+  > **WARNING:** A finalizer lets a controller finish its work before an object
+  > is deleted. Removing it by hand skips that work. For a remediation or
+  > maintenance request, a node can stay cordoned, tainted or powered off, and a
+  > remediation can stay unfinished. Remove a finalizer only after you have
+  > confirmed that the affected node is healthy, or after you have accepted the
+  > risk.
+
+  1. Find the resources that block the deletion:
+
+     ```terminal
+     $ oc get namespace openshift-workload-availability \
+         -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+     ```
+
+     The `NamespaceContentRemaining` and `NamespaceFinalizersRemaining`
+     conditions name the remaining resource types and finalizers.
+
+  2. List the remaining resources of each named type, with their finalizers.
+     For example:
+
+     ```terminal
+     $ oc get selfnoderemediation -n openshift-workload-availability \
+         -o custom-columns=NAME:.metadata.name,FINALIZERS:.metadata.finalizers
+     ```
+
+  3. For a remediation or maintenance request, check the node that it names. The
+     request name is usually the node name. Confirm that the node is `Ready`,
+     and note any cordon or taint that you need to remove later.
+
+  4. Remove the finalizers of each remaining resource:
+
+     ```terminal
+     $ oc patch <resource_type> <name> -n openshift-workload-availability \
+         --type merge -p '{"metadata":{"finalizers":null}}'
+     ```
+
+  5. Check that the namespace is gone, then remove any cordon or taint that the
+     stopped component left. See
+     [A node stays cordoned or tainted after a component was disabled](#a-node-stays-cordoned-or-tainted-after-a-component-was-disabled).
 
 ### A node stays cordoned or tainted after a component was disabled
 
