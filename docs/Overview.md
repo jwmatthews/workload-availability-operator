@@ -24,7 +24,6 @@ WAO is responsible for:
 WAO is **not** responsible for the business logic of each operand.
 - Each operand will continue to be developed in its own repository.
 - Operand changes are intended to be minimal to none
-  - As of today we have not made any changes to any of the operands, yet its likely will want to refactor the webhooks soon to allow them to be brought into the main WAO manager process.
 
 ### Recap of responsibilities: OLM - WAO - Operand
 - **OLM**
